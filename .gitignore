@@ -1,7 +1,18 @@
 # .env 文件不提交到版本控制
 .env
 node_modules/
-data/settings.json
+data/
+public/ads.txt
+maintenance/
+*.iphub
+*.tgz
+*.zip
+*.log
+*.key
+*.pem
+!updater/publisher.pem
+.env.*
+!.env.example
 .DS_Store
 test-results/
 playwright-report/

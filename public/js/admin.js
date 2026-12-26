@@ -25,14 +25,13 @@
     }
 
     function getAutoTheme() {
-        const hour = new Date().getHours();
-        return hour >= 18 || hour < 6 ? 'dark' : 'light';
+        return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
 
     function applyAdminTheme(theme) {
         document.body.setAttribute('data-theme', theme);
         themeIcons.forEach(icon => {
-            icon.textContent = theme === 'dark' ? '🌙' : '🌞';
+            icon.textContent = theme === 'dark' ? '☀' : '☾';
         });
     }
 
@@ -61,7 +60,20 @@
     const btnTogglePwd = $('#btnTogglePwd');
 
     // ── State ──
-    let token = localStorage.getItem('admin-token') || '';
+    localStorage.removeItem('admin-token');
+    let token = history.state?.adminToken || '';
+    function forget() {
+        token = '';
+        history.replaceState(null, '');
+        if ($('#releaseConfirm').open) $('#releaseConfirm').close();
+        $('#versions').replaceChildren();
+        $('#versionHistory').replaceChildren();
+        $('#candidate').hidden = true;
+        $('#adminPassword').value = '';
+        for (const input of document.querySelectorAll('textarea')) input.value = '';
+        showLogin();
+    }
+    window.addEventListener('pageshow', e => { if (e.persisted) checkAuth(); });
 
     // ═══════════════════════════════════════════
     // 认证
@@ -76,9 +88,7 @@
             if (res.error) throw new Error();
             showAdmin(res);
         } catch {
-            token = '';
-            localStorage.removeItem('admin-token');
-            showLogin();
+            forget();
         }
     }
 
@@ -92,12 +102,15 @@
         loginOverlay.classList.add('hidden');
         adminApp.classList.remove('hidden');
         populateFields(data);
+        if(location.hash==='#update') $('[data-tab=update]').click();
+        else if ($('[data-tab=update]').classList.contains('active')) refreshStatus();
     }
 
     loginForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         loginError.classList.add('hidden');
-        const pwd = loginPassword.value.trim();
+        const pwd = loginPassword.value;
+        loginError.classList.remove('success');
         if (!pwd) return;
 
         try {
@@ -115,7 +128,7 @@
             }
 
             token = data.token;
-            localStorage.setItem('admin-token', token);
+            history.replaceState({adminToken:token}, '');
             loginPassword.value = '';
             checkAuth();
         } catch (err) {
@@ -126,9 +139,7 @@
 
     btnLogout.addEventListener('click', async () => {
         try { await api('POST', '/api/admin/logout'); } catch { }
-        token = '';
-        localStorage.removeItem('admin-token');
-        showLogin();
+        forget();
     });
 
     // ═══════════════════════════════════════════
@@ -145,6 +156,7 @@
         if (body) opts.body = JSON.stringify(body);
         const res = await fetch(url, opts);
         const data = await res.json();
+        if (res.status === 401) forget();
         if (!res.ok) throw new Error(data.message || `请求失败: HTTP ${res.status}`);
         return data;
     }
@@ -161,17 +173,21 @@
         fillSeoFields('Ja', seo.ja);
 
         // API Keys
-        const abuseKeys = data.apiKeys?.abuseipdb || [];
-        $('#apiAbuseKeys').value = abuseKeys.join('\n');
-        $('#apiIplocateKey').value = normalizeKeys(data.apiKeys?.iplocate).join('\n');
-        $('#apiIp2locationKey').value = normalizeKeys(data.apiKeys?.ip2location).join('\n');
-        $('#apiIpdataKeys').value = normalizeKeys(data.apiKeys?.ipdata).join('\n');
+        for (const [provider, id] of Object.entries(keyFields)) {
+            const field = $(id);
+            field.value = '';
+            field.placeholder = '已配置 ' + (data.keyCounts?.[provider] || 0) + ' 个密钥。留空保留';
+            field.setAttribute('aria-label', provider + ' API Key');
+            field.spellcheck = false;
+        }
 
         // API Endpoints
         $('#endpointAbuseipdb').value = data.apiEndpoints?.abuseipdb || '';
         $('#endpointIplocate').value = data.apiEndpoints?.iplocate || '';
         $('#endpointIp2location').value = data.apiEndpoints?.ip2location || '';
         $('#endpointIpdata').value = data.apiEndpoints?.ipdata || '';
+        $('#endpointIpwhois').value = data.apiEndpoints?.ipwhois || '';
+        $('#ipwhoisSecurity').checked = !!data.ipwhoisSecurity;
         $('#endpointNominatim').value = data.apiEndpoints?.nominatim || '';
 
         // Map
@@ -195,7 +211,13 @@
     // ═══════════════════════════════════════════
     // 收集表单
     // ═══════════════════════════════════════════
+    const keyFields = {abuseipdb:'#apiAbuseKeys', iplocate:'#apiIplocateKey', ip2location:'#apiIp2locationKey', ipdata:'#apiIpdataKeys', ipwhois:'#apiIpwhoisKeys'};
     function collectFields() {
+        const keys = {};
+        for (const [provider, id] of Object.entries(keyFields)) {
+            const value = $(id).value.trim();
+            if (value) keys[provider] = value === 'CLEAR' ? [] : readKeyLines(id);
+        }
         const localizedSeo = {
             en: readSeoFields('En'),
             zh: readSeoFields('Zh'),
@@ -210,13 +232,12 @@
                 localized: localizedSeo,
             },
             apiKeys: {
-                abuseipdb: readKeyLines('#apiAbuseKeys'),
-                iplocate: readKeyLines('#apiIplocateKey'),
-                ip2location: readKeyLines('#apiIp2locationKey'),
-                ipdata: readKeyLines('#apiIpdataKeys'),
+                ...keys,
                 nominatimEmail: $('#nominatimEmail').value.trim(),
             },
+            ipwhoisSecurity: $('#ipwhoisSecurity').checked,
             apiEndpoints: {
+                ipwhois: $('#endpointIpwhois').value,
                 abuseipdb: $('#endpointAbuseipdb').value.trim(),
                 iplocate: $('#endpointIplocate').value.trim(),
                 ip2location: $('#endpointIp2location').value.trim(),
@@ -224,7 +245,7 @@
                 nominatim: $('#endpointNominatim').value.trim(),
             },
             admin: {
-                password: $('#adminPassword').value.trim(),
+                password: $('#adminPassword').value,
             },
             ads: Object.fromEntries(['Head', 'Top', 'Search', 'Result', 'Footer', 'Left', 'Right'].map((key) => [key.toLowerCase(), {
                 enabled: $(`#ad${key}Enabled`).checked,
@@ -284,8 +305,8 @@
             const data = collectFields();
 
             // 校验
-            if (!data.admin.password) {
-                throw new Error('管理密码不能为空');
+            if (data.admin.password && data.admin.password.length < 12) {
+                throw new Error('新密码至少需要 12 位');
             }
             for (const [key, ad] of Object.entries(data.ads)) {
                 if (ad.enabled && !ad.code.trim()) throw new Error(`${key}: 已启用的广告位不能为空`);
@@ -299,6 +320,12 @@
 
             if (res.error) throw new Error(res.message);
             if (res.settings) populateFields(res.settings);
+            if (data.admin.password) {
+                forget();
+                loginError.textContent = '密码已更新，请重新登录';
+                loginError.classList.remove('hidden');
+                return;
+            }
 
             showStatus('✅ 保存成功！设置已生效，广告请刷新前台验证', 'success');
         } catch (err) {
@@ -330,6 +357,8 @@
         $$('.tab-panel').forEach(p => p.classList.remove('active'));
 
         btn.classList.add('active');
+        $$('.tab-btn').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+        if (btn.dataset.tab === 'update') refreshStatus();
         const panel = $(`#panel-${btn.dataset.tab}`);
         if (panel) panel.classList.add('active');
 
@@ -351,186 +380,171 @@
     }
 
     // ═══════════════════════════════════════════
-    // 系统在线更新
-    // ═══════════════════════════════════════════
-    const btnCheckUpdate = $('#btnCheckUpdate');
-    const btnDoUpdate = $('#btnDoUpdate');
-    const updCurrent = $('#updCurrent');
-    const updRemote = $('#updRemote');
-    const updState = $('#updState');
-    const updLog = $('#updLog');
-
-    function setLog(html) {
-        if (updLog) updLog.innerHTML = html;
+    const dialog=$('#releaseConfirm');
+    const status=$('#updLog');
+    const check=$('#btnCheckUpdate');
+    const file=$('#packageFile');
+    let current, target, pending, busy=false;
+    const note=(message,error=false)=>{
+        status.textContent=message;
+        status.classList.toggle('error',error);
+    };
+    function lock(value) {
+        busy=value;
+        $$('#panel-update button:not(dialog button)').forEach(btn=>btn.disabled=value);
     }
-    function appendLog(html) {
-        if (updLog) updLog.innerHTML += '\n' + html;
+    function element(tag,text) {
+        const el=document.createElement(tag);
+        el.textContent=text;
+        return el;
     }
-    function escapeHtml(s) {
-        return String(s == null ? '' : s)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    function confirmVersion(kind,item) {
+        if (busy || !current) return;
+        pending={kind,from:current,to:item.version,digest:item.digest};
+        const action=kind==='install'?'更新':kind==='restore' && item.newer?'恢复':'回滚';
+        $('#confirmTitle').textContent=action+'至 v'+item.version+'？';
+        $('#executeRelease').textContent='确认'+action;
+        $('#releasePassword').value='';
+        $('#releaseError').textContent='';
+        dialog.showModal();
     }
-    // 极简 Markdown 渲染 (Release 正文): 标题/列表/粗体/代码/链接
-    function renderMarkdown(md) {
-        const esc = escapeHtml(md);
-        return esc
-            .replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/^### (.+)$/gm, '<span class="log-add">$1</span>')
-            .replace(/^## (.+)$/gm, '<span class="log-add">$1</span>')
-            .replace(/^# (.+)$/gm, '<span class="log-add">$1</span>')
-            .replace(/^\s*[-*] (.+)$/gm, '  • $1')
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1 ($2)');
-    }
-
-    // 待更新的目标 tag (检查更新后填充)
-    let pendingTag = '';
-
-    if (btnCheckUpdate) {
-        btnCheckUpdate.addEventListener('click', async () => {
-            btnCheckUpdate.disabled = true;
-            btnDoUpdate.disabled = true;
-            pendingTag = '';
-            updState.textContent = '检查中...';
-            updState.className = 'update-stat-value';
-            setLog('正在连接 GitHub 检查最新 Release...');
-
-            try {
-                const res = await api('GET', '/api/admin/update/check');
-                if (res.error) throw new Error(res.message);
-
-                updCurrent.textContent = res.current.version || res.current.hash;
-
-                if (!res.remote) {
-                    updRemote.textContent = '无 Release';
-                    updState.textContent = '无可用版本';
-                    updState.className = 'update-stat-value';
-                    setLog(`<span class="log-add">ℹ️ ${escapeHtml(res.message || '远端仓库尚未发布任何 Release。')}</span>`);
-                    return;
-                }
-
-                updRemote.textContent = res.remote.tag;
-
-                if (res.hasUpdate) {
-                    pendingTag = res.remote.tag;
-                    updState.textContent = `发现新版本 ${res.remote.tag}`;
-                    updState.className = 'update-stat-value has-update';
-                    btnDoUpdate.disabled = false;
-                    btnDoUpdate.textContent = `更新到 ${res.remote.tag}`;
-
-                    let log = `<span class="log-add">🎉 发现新版本: ${escapeHtml(res.remote.name)} (${escapeHtml(res.remote.tag)})</span>`;
-                    log += `\n当前版本: ${escapeHtml(res.current.version)}`;
-                    if (res.remote.publishedAt) {
-                        log += `\n发布时间: ${escapeHtml(new Date(res.remote.publishedAt).toLocaleString())}`;
-                    }
-                    if (res.remote.body && res.remote.body.trim()) {
-                        log += `\n\n<span class="log-add">━━ 更新说明 ━━</span>\n${renderMarkdown(res.remote.body.trim())}`;
-                    }
-                    log += `\n\n点击「更新到 ${escapeHtml(res.remote.tag)}」开始更新。`;
-                    setLog(log);
-                } else {
-                    updState.textContent = '已是最新';
-                    updState.className = 'update-stat-value up-to-date';
-                    setLog(`<span class="log-ok">✅ 已是最新版本 (${escapeHtml(res.current.version)})，无需更新。</span>`);
-                }
-            } catch (err) {
-                updState.textContent = '检查失败';
-                updState.className = 'update-stat-value error';
-                setLog(`<span class="log-err">❌ ${escapeHtml(err.message)}</span>`);
-            } finally {
-                btnCheckUpdate.disabled = false;
+    $('#cancelRelease').onclick=()=>dialog.close();
+    dialog.addEventListener('close',()=>{$('#releasePassword').value='';});
+    function showVersions(data) {
+        current=data.version;
+        $('#runningVersion').textContent='IPHub v'+current;
+        $('#versions').replaceChildren(...data.installed.map(item=>{
+            const li=document.createElement('li');
+            const copy=document.createElement('div');
+            copy.append(element('b','v'+item.version),element('p',item.notes));
+            li.append(copy);
+            if (current===item.version) li.append(element('strong','当前运行'));
+            else {
+                const newer=item.version.localeCompare(current,'en',{numeric:true})>0;
+                const btn=element('button',newer?'恢复此版':'回滚至此版');
+                btn.className='btn-ghost';
+                btn.type='button';
+                btn.onclick=()=>confirmVersion('restore',{...item,newer});
+                li.append(btn);
             }
+            return li;
+        }));
+        const logs=data.history.slice(0,8).map(event=>{
+            const li=document.createElement('li');
+            const date=new Date(event.time);
+            const info=event.kind==='recovery'?'启动恢复':event.ok?'成功':'失败，已保留原版';
+            li.append(element('span','v'+event.from+' → v'+event.to+' · '+info),
+                element('time',date.toLocaleString('zh-CN',{hour12:false})));
+            return li;
         });
+        $('#versionHistory').replaceChildren(...(logs.length?logs:[element('li','还没有版本切换记录。')]));
     }
-
-    if (btnDoUpdate) {
-        btnDoUpdate.addEventListener('click', async () => {
-            const tagLabel = pendingTag || '最新版本';
-            if (!confirm(`确定要更新到 ${tagLabel} 吗？`)) return;
-            btnDoUpdate.disabled = true;
-            btnCheckUpdate.disabled = true;
-            updState.textContent = '更新中...';
-            updState.className = 'update-stat-value';
-            appendLog(`\n<span class="log-add">⏳ 正在切换到 ${escapeHtml(tagLabel)}...</span>`);
-
-            try {
-                const res = await api('POST', '/api/admin/update/pull', pendingTag ? { tag: pendingTag } : undefined);
-                if (res.error) throw new Error(res.message);
-
-                updCurrent.textContent = res.current.version || res.current.hash;
-                if (res.updated) {
-                    updState.textContent = '更新成功';
-                    updState.className = 'update-stat-value up-to-date';
-                    updRemote.textContent = res.tag || res.current.version;
-                    let log = `<span class="log-ok">✅ 已更新到 ${escapeHtml(res.tag || res.current.version)}！</span>`;
-                    if (res.output) log += `\n\n${escapeHtml(res.output)}`;
-                    appendLog(log);
-                    // 更新成功后自动重启进程并刷新页面
-                    await restartAndReload();
-                } else {
-                    updState.textContent = '已是最新';
-                    updState.className = 'update-stat-value up-to-date';
-                    appendLog(`<span class="log-ok">已是最新版本，无需更新。</span>`);
-                    btnCheckUpdate.disabled = false;
-                }
-            } catch (err) {
-                updState.textContent = '更新失败';
-                updState.className = 'update-stat-value error';
-                appendLog(`<span class="log-err">❌ ${escapeHtml(err.message)}</span>`);
-                btnDoUpdate.disabled = false;
-                btnCheckUpdate.disabled = false;
-            }
-        });
-    }
-
-    // 重启进程 → 轮询健康检查 → 刷新页面
-    async function restartAndReload() {
-        updState.textContent = '重启中...';
-        updState.className = 'update-stat-value';
-        appendLog(`\n<span class="log-add">⏳ 正在重启服务进程...</span>`);
-
-        let restartRes;
+    async function refreshStatus() {
+        if(busy) return;
+        lock(true);
         try {
-            restartRes = await api('POST', '/api/admin/restart');
-        } catch {
-            restartRes = null; // 进程可能已被杀死导致请求中断，属预期
-        }
-
-        if (restartRes && restartRes.restarted === false) {
-            // 非 PM2 环境，无法自动重启
-            updState.textContent = '需手动重启';
-            updState.className = 'update-stat-value has-update';
-            appendLog(`<span class="log-add">⚠️ ${escapeHtml(restartRes.message)}</span>`);
-            appendLog(`<span class="log-add">前端文件已更新，3 秒后刷新页面...</span>`);
-            setTimeout(() => location.reload(true), 3000);
-            return;
-        }
-
-        appendLog(`<span class="log-add">服务重启中，等待恢复...</span>`);
-
-        // 轮询健康检查，最多约 30 秒
-        const deadline = Date.now() + 30000;
-        await new Promise(r => setTimeout(r, 2000)); // 给进程一点退出时间
-        while (Date.now() < deadline) {
-            try {
-                const res = await fetch('/api/health', { cache: 'no-store' });
-                if (res.ok) {
-                    appendLog(`<span class="log-ok">✅ 服务已恢复，即将刷新页面...</span>`);
-                    setTimeout(() => location.reload(true), 1200);
-                    return;
-                }
-            } catch { /* 服务尚未恢复，继续轮询 */ }
-            await new Promise(r => setTimeout(r, 1500));
-        }
-
-        // 超时兜底：仍然刷新，让用户看到最新状态
-        appendLog(`<span class="log-add">⚠️ 等待服务恢复超时，仍将刷新页面，请确认进程状态。</span>`);
-        setTimeout(() => location.reload(true), 1500);
+            const [s,data]=await Promise.all([api('GET','/api/admin/status'),api('GET','/api/admin/update/versions')]);
+            $('#stats').textContent='Node.js '+s.node+' · 已运行 '+Math.floor(s.uptime/60)+' 分钟';
+            showVersions(data);
+            if (data.busy) note('切换中，请稍后刷新查看记录。');
+        } catch(e) { note(e.message,true); }
+        finally { lock(false); }
     }
-
-    // ═══════════════════════════════════════════
-    // 初始化
-    // ═══════════════════════════════════════════
+    async function inspect(blob) {
+        if(busy) return;
+        lock(true);
+        target=null;
+        $('#candidate').hidden=true;
+        note(blob?'正在验证签名…':'正在检查 GitHub 正式版本并验证发布包…');
+        try {
+            let info;
+            if(blob) {
+                if(blob.size>900*1024) throw new Error('文件超过 900 KiB 限制');
+                const response=await fetch('/api/admin/update/preview',{
+                    method:'POST',body:blob,headers:{Authorization:'Bearer '+token,'Content-Type':'application/octet-stream'},
+                });
+                if(response.status===401) forget();
+                info=await response.json();
+                if(!response.ok) throw new Error(info.message || '无法读取发布包');
+            } else info=await api('GET','/api/admin/update/check');
+            if (info.previous) {
+                target=info.previous;
+                $('#candidateTitle').textContent='可更新至 v'+target.version;
+                $('#candidateNotes').textContent=target.notes;
+                $('#candidate').hidden=false;
+                note('已在本机保留该版本，可直接恢复。');
+                target={...target,restore:true,newer:true};
+                return;
+            }
+            if(!info.candidate) {
+                note(info.latest===current?'当前已是最新正式版。':'上游 v'+info.latest+' 低于当前版本，已阻止降级。');
+                return;
+            }
+            target=info.candidate;
+            $('#candidateTitle').textContent='可更新至 v'+target.version;
+            $('#candidateNotes').textContent=target.notes;
+            $('#candidate').hidden=false;
+            note('签名验证通过。请在 15 分钟内确认安装。');
+        } catch(e) { note(e.message,true); }
+        finally { lock(false); }
+    }
+    check.onclick=()=>inspect();
+    $('#choosePackage').onclick=()=>file.click();
+    file.onchange=()=>{
+        const selected=file.files[0];
+        file.value='';
+        if(selected) inspect(selected);
+    };
+    $('#installVersion').onclick=()=>confirmVersion(target.restore?'restore':'install',target);
+    async function waitForResult(id) {
+        for(let i=0;i<65;i++){
+            await new Promise(resolve=>setTimeout(resolve,1000));
+            try {
+                const r=await fetch('/api/update/result/'+id,{cache:'no-store',signal:AbortSignal.timeout(2500)});
+                if(r.status!==200) continue;
+                const data=await r.json();
+                return data.ok ? '切换成功，正在运行 v'+data.version+'。请重新登录。' :
+                    '目标版本未通过检查，已恢复 v'+data.version+'。请重新登录。';
+            } catch { /* Short disconnect during cutover. */ }
+        }
+        return '尚未获得最终结果。请刷新后重新登录，在版本管理中核对操作记录。';
+    }
+    $('#confirmForm').onsubmit=async e=>{
+        e.preventDefault();
+        if(busy || !pending) return;
+        lock(true);
+        $('#executeRelease').disabled=true;
+        $('#cancelRelease').disabled=true;
+        const password=$('#releasePassword').value;
+        $('#releasePassword').value='';
+        try {
+            const {id}=await api('POST','/api/admin/update/apply',{...pending,password});
+            dialog.close();
+            $('#candidate').hidden=true;
+            note('正在启动并检查目标版本，请暂时不要关闭页面…');
+            const message=await waitForResult(id);
+            forget();
+            loginError.textContent=message;
+            loginError.classList.remove('hidden');
+            // Reload stale assets before signing back in.
+            sessionStorage.setItem('releaseNotice',message);
+            if (location.pathname === '/admin/versions') location.replace('/admin#update');
+            else location.reload();
+        } catch(e) {
+            if(dialog.open) $('#releaseError').textContent=e.message;
+            else note(e.message,true);
+        } finally {
+            $('#executeRelease').disabled=false;
+            $('#cancelRelease').disabled=false;
+            lock(false);
+        }
+    };
+    const notice=sessionStorage.getItem('releaseNotice');
+    if(notice){
+        sessionStorage.removeItem('releaseNotice');
+        loginError.textContent=notice;
+        loginError.classList.toggle('success',notice.startsWith('切换成功'));
+        loginError.classList.remove('hidden');
+    }
     checkAuth();
-
 })();

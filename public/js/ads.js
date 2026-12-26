@@ -111,7 +111,7 @@
         frame.style.height = '100px';
         el.replaceChildren(frame);
         // Let the browser parse legacy document.write scripts in their own document.
-        // This is compatibility isolation, not a sandbox for untrusted administrator code.
+        frame.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
         const bridge = `<script>(function () {
             var queued = false;
             function send(data) { parent.postMessage(Object.assign({ipQueryAd: true}, data), '*'); }

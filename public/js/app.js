@@ -29,7 +29,33 @@
     const compTableHead = $('#compTableHead');
     const compTableBody = $('#compTableBody');
     const securityGrid = $('#securityGrid');
-    const bgParticles = $('#bgParticles');
+    const copy = $('#copy');
+    const status = $('#copyStatus');
+    let copyTimer;
+    copy.addEventListener('click', async () => {
+        try {
+            await navigator.clipboard.writeText(detectedIP);
+            status.textContent = t('已复制', 'Copied', 'コピー済み', '已複製');
+        } catch {
+            const range = document.createRange();
+            range.selectNodeContents(myIpValue);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            status.textContent = t('请手动复制', 'Copy manually', '手動コピー', '請手動複製');
+        }
+        clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => status.textContent = '', 2200);
+    });
+    $('#apiOpen').addEventListener('click', () => $('#apiHelp').showModal());
+    $('#download').addEventListener('click', () => {
+        if (!lastResultData) return;
+        const a = document.createElement('a');
+        a.download = 'iphub-' + lastResultData.ip.replaceAll(':', '-') + '.json';
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(lastResultData, null, 2)], {type:'application/json'}));
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
 
     let detectedIP = null;
     let leafletMap = null;
@@ -106,7 +132,8 @@
     }
 
     function initLang() {
-        currentLang = normalizeLang(localStorage.getItem('ip-query-lang') || 'en');
+        const auto = /^zh-(TW|HK|Hant|MO)/i.test(navigator.language) ? 'zh-Hant' : navigator.language.split('-')[0];
+        currentLang = normalizeLang(new URLSearchParams(location.search).get('lang') || localStorage.getItem('ip-query-lang') || auto);
         document.body.setAttribute('data-lang', currentLang);
         document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : currentLang === 'zh-Hant' ? 'zh-Hant' : currentLang;
         if (langSelect) langSelect.value = currentLang;
@@ -131,6 +158,9 @@
             document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : currentLang === 'zh-Hant' ? 'zh-Hant' : currentLang;
             localStorage.setItem('ip-query-lang', currentLang);
             updatePlaceholder();
+            const url = new URL(location.href);
+            url.searchParams.set('lang', currentLang);
+            history.replaceState(null, '', url);
             updateSeoTags();
             if (lastResultData) renderResults(lastResultData);
         });
@@ -191,14 +221,13 @@
     }
 
     function getAutoTheme() {
-        const hour = new Date().getHours();
-        return hour >= 18 || hour < 6 ? 'dark' : 'light';
+        return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
 
     function applyTheme(theme) {
         document.body.setAttribute('data-theme', theme);
-        themeIcon.textContent = theme === 'dark' ? '🌙' : '🌞';
-        if (leafletMap) updateMapTiles();
+        themeIcon.textContent = theme === 'dark' ? '☀' : '☾';
+
     }
 
     themeToggle.addEventListener('click', () => {
@@ -208,23 +237,6 @@
         localStorage.setItem('ip-query-theme-mode', 'manual');
         localStorage.setItem('ip-query-theme', next);
     });
-
-    // ═══════════════════════════════════════════
-    // 背景粒子
-    // ═══════════════════════════════════════════
-    function createParticles() {
-        const count = Math.min(25, Math.floor(window.innerWidth / 50));
-        for (let i = 0; i < count; i++) {
-            const p = document.createElement('div');
-            p.className = 'particle';
-            p.style.left = Math.random() * 100 + '%';
-            p.style.width = (Math.random() * 2 + 1) + 'px';
-            p.style.height = p.style.width;
-            p.style.animationDuration = (Math.random() * 15 + 10) + 's';
-            p.style.animationDelay = (Math.random() * 10) + 's';
-            bgParticles.appendChild(p);
-        }
-    }
 
     // ═══════════════════════════════════════════
     // 搜索框交互
@@ -239,11 +251,15 @@
         ipInput.focus();
     });
 
-    ipInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') searchIP();
+    $('#lookup').addEventListener('submit', e => {
+        e.preventDefault();
+        searchIP();
     });
-
-    btnSearch.addEventListener('click', searchIP);
+    document.querySelectorAll('.examples button').forEach(btn => btn.addEventListener('click', () => {
+        ipInput.value = btn.textContent;
+        btnClear.classList.add('visible');
+        searchIP();
+    }));
 
     btnQuerySelf.addEventListener('click', () => {
         if (detectedIP) {
@@ -256,7 +272,7 @@
     if (btnUaToggle) {
         btnUaToggle.addEventListener('click', () => {
             uaDetail.classList.toggle('hidden');
-            btnUaToggle.classList.toggle('expanded');
+            btnUaToggle.setAttribute('aria-expanded', String(btnUaToggle.classList.toggle('expanded')));
         });
     }
 
@@ -269,6 +285,8 @@
             const data = await res.json();
             if (data.ip) {
                 detectedIP = data.ip;
+                copy.disabled = false;
+                myIpValue.classList.toggle('long', detectedIP.length > 15);
                 myIpValue.textContent = data.ip;
                 btnQuerySelf.disabled = false;
             } else {
@@ -284,15 +302,8 @@
             const res = await fetch('/api/useragent');
             const data = await res.json();
             const p = data.parsed || {};
-            const deviceIcon = p.device === 'Mobile' ? '📱' : p.device === 'Tablet' ? '📱' : '💻';
-            browserInfo.innerHTML = `
-                <span class="ua-chip">${deviceIcon} ${p.device || 'Unknown'}</span>
-                <span class="ua-chip">🌐 ${p.browser || 'Unknown'} ${p.version ? p.version.split('.')[0] : ''}</span>
-                <span class="ua-chip">🖥️ ${p.os || 'Unknown'}</span>
-            `;
-            if (data.accept_language) {
-                browserInfo.innerHTML += `<span class="ua-chip">🗣️ ${data.accept_language.split(',')[0]}</span>`;
-            }
+            browserInfo.textContent = [p.browser + (p.version ? ' ' + p.version.split('.')[0] : ''), p.os,
+                p.device, data.accept_language?.split(',')[0]].filter(Boolean).join(' · ');
             uaRaw.textContent = data.raw || navigator.userAgent;
         } catch {
             browserInfo.textContent = navigator.userAgent.substring(0, 60) + '...';
@@ -305,19 +316,33 @@
     // ═══════════════════════════════════════════
     let lastResultData = null;
 
+    let pending;
+    let addressRequest;
     async function searchIP() {
         const ip = ipInput.value.trim();
-        if (!ip) { shakeElement(ipInput); return; }
+        pending?.abort();
+        addressRequest?.abort();
+        const request = pending = new AbortController();
+        lastResultData = null;
+        if (!ip) { ipInput.focus(); return showError(t('请输入 IP 地址', 'Enter an IP address', 'IP を入力してください')); }
         showSection('loading');
-
+        btnSearch.setAttribute('aria-busy', 'true');
         try {
-            const res = await fetch(`/api/query?ip=${encodeURIComponent(ip)}`);
+            const res = await fetch('/api/query?ip=' + encodeURIComponent(ip), {signal:request.signal});
+            if (res.status === 400) return showError(t('请输入有效的 IP 地址', 'Enter a valid IP address', '有効な IP を入力してください', '請輸入有效的 IP 位址'));
+            if (res.status === 429) return showError(t('查询过于频繁，请稍后重试', 'Too many requests. Please try again later.', '時間をおいて再試行してください', '請稍後重試'));
+            if (!res.ok) throw new Error();
             const data = await res.json();
-            if (data.error) { showError(data.message); return; }
+            if (request !== pending) return;
+            if (data.error) return showError(data.message);
             lastResultData = data;
             renderResults(data);
-        } catch (err) {
-            showError(t('网络请求失败: ', 'Network error: ') + err.message);
+            resultsSection.focus({preventScroll:true});
+            resultsSection.scrollIntoView({block:'start'});
+        } catch {
+            if (!request.signal.aborted) showError(t('暂时无法查询，请稍后重试', 'Lookup unavailable. Please try again.', '検索できません。再試行してください。', '暫時無法查詢，請稍後重試'));
+        } finally {
+            if (pending === request) btnSearch.removeAttribute('aria-busy');
         }
     }
 
@@ -332,48 +357,30 @@
         showSection('error');
     }
 
-    function shakeElement(el) {
-        el.style.animation = 'none';
-        el.offsetHeight;
-        el.style.animation = 'shake 0.4s ease';
-        setTimeout(() => { el.style.animation = ''; }, 400);
-    }
-
-    const shakeStyle = document.createElement('style');
-    shakeStyle.textContent = `@keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-6px)}50%{transform:translateX(6px)}75%{transform:translateX(-4px)}}`;
-    document.head.appendChild(shakeStyle);
-
-    // ═══════════════════════════════════════════
-    // Leaflet 地图
-    // ═══════════════════════════════════════════
-    let currentTileLayer = null;
-
-    function getMapTileUrl() {
-        const theme = document.body.getAttribute('data-theme');
-        return theme === 'dark'
-            ? 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png'
-            : 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-    }
-
-    function updateMapTiles() {
-        if (!leafletMap) return;
-        if (currentTileLayer) leafletMap.removeLayer(currentTileLayer);
-        currentTileLayer = L.tileLayer(getMapTileUrl(), {
-            attribution: '© <a href="https://www.openstreetmap.org/copyright">OSM</a> © <a href="https://carto.com/">CARTO</a>',
+    function addMapTiles() {
+        const hint = document.createElement('div');
+        hint.className = 'note';
+        hint.setAttribute('role', 'status');
+        $('#leafletMap').after(hint);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
             maxZoom: 19,
-        }).addTo(leafletMap);
+        }).on('tileerror', () => {
+            hint.textContent = t('部分地图无法加载，可使用坐标查看。','Some tiles did not load. Use the coordinates instead.','地図の一部を読み込めません。座標を確認してください。','部分地圖無法載入，請使用座標。');
+        }).on('loading', () => { hint.textContent = ''; }).addTo(leafletMap);
     }
 
     function initMap(lat, lon) {
         if (leafletMap) {
-            leafletMap.setView([lat, lon], 13);
+            leafletMap.setView([lat, lon], 9);
+            mapMarker?.unbindPopup();
+            leafletMap.invalidateSize();
             if (mapMarker) mapMarker.setLatLng([lat, lon]);
             else mapMarker = L.marker([lat, lon]).addTo(leafletMap);
-            updateMapTiles();
             return;
         }
-        leafletMap = L.map('leafletMap', { center: [lat, lon], zoom: 13 });
-        updateMapTiles();
+        leafletMap = L.map('leafletMap', { center: [lat, lon], zoom: 9, scrollWheelZoom:false });
+        addMapTiles();
         mapMarker = L.marker([lat, lon]).addTo(leafletMap);
         setTimeout(() => leafletMap.invalidateSize(), 300);
     }
@@ -382,39 +389,27 @@
     // 渲染结果
     // ═══════════════════════════════════════════
     function renderResults(data) {
-        const abuse = data.sources.abuseipdb;
-        const iplocate = data.sources.iplocate;
-        const ip2location = data.sources.ip2location;
-        const ipdata = data.sources.ipdata;
-        const best = mergeBestData(abuse, iplocate, ip2location, ipdata);
-
-        renderOverview(data.ip, best);
-        renderComparisonTable(abuse, iplocate, ip2location, ipdata);
-        renderSecurity(abuse, iplocate, ip2location, ipdata);
-        renderLocation(best, iplocate, ip2location, ipdata);
+        const entries = Object.entries(data.sources);
+        const available = entries.filter(([, source]) => source.success && source.data);
+        $('#resultTitle').textContent = data.ip + ' · ' + available.length + '/' + entries.length;
+        const sources = Object.fromEntries(available.map(([key, source]) => [key, source.data]));
+        const ordered = ['iplocate','ip2location','ipdata','ipwhois','abuseipdb']
+            .map(name => sources[name]).filter(Boolean);
+        renderOverview(data.ip, mergeBestData(ordered, sources.abuseipdb));
+        renderComparisonTable(entries);
+        renderSecurity(sources);
+        renderLocation(ordered);
         showSection('results');
     }
 
-    function mergeBestData(abuse, iplocate, ip2location, ipdata) {
-        const a = abuse?.data || {};
-        const d = iplocate?.data || {};
-        const p = ip2location?.data || {};
-        const i = ipdata?.data || {};
+    function mergeBestData(ordered, abuse) {
+        const first = key => ordered.find(d => d[key])?.[key];
         return {
-            ip: d.ip || p.ip || i.ip || a.ip,
-            country: d.country || p.country || i.country || a.country,
-            country_code: d.country_code || p.country_code || i.country_code || a.country_code,
-            country_flag: d.country_flag || p.country_flag || i.country_flag || '',
-            region: d.region || p.region || i.region,
-            city: d.city || p.city || i.city,
-            isp: a.isp || d.isp || p.isp || i.isp || d.organization,
-            asn: d.asn || p.asn || i.asn,
-            organization: d.organization || p.organization || i.organization || a.isp,
-            hostname: d.hostname || a.hostname || i.hostname,
-            timezone: d.timezone || p.timezone || i.timezone,
-            usage_type: a.usage_type || d.usage_type || p.usage_type || i.usage_type || d.connection_type || p.connection_type || i.connection_type,
-            latitude: d.latitude ?? p.latitude ?? i.latitude,
-            longitude: d.longitude ?? p.longitude ?? i.longitude,
+            country: first('country'), country_flag: first('country_flag'),
+            region: first('region'), city: first('city'), asn: first('asn'),
+            isp: abuse?.isp || first('isp') || first('organization'),
+            timezone: first('timezone'),
+            usage_type: abuse?.usage_type || first('usage_type') || first('connection_type'),
         };
     }
 
@@ -435,7 +430,7 @@
         resultOverview.innerHTML = cards.map(c => `
             <div class="overview-card">
                 <div class="overview-label">${c.label}</div>
-                <div class="overview-value${c.accent ? ' accent' : ''}${c.highlight ? ' highlight' : ''}">${c.value}</div>
+                <div class="overview-value${c.accent ? ' accent' : ''}${c.highlight ? ' highlight' : ''}">${escapeHtml(c.value)}</div>
             </div>
         `).join('');
     }
@@ -481,14 +476,10 @@
     }
 
     // ── 地理位置 & 地址 ──
-    function renderLocation(best, iplocate, ip2location, ipdata) {
-        const d = iplocate?.data || {};
-        const p = ip2location?.data || {};
-        const i = ipdata?.data || {};
-        const lat = d.latitude ?? p.latitude ?? i.latitude ?? null;
-        const lon = d.longitude ?? p.longitude ?? i.longitude ?? null;
-
-        if (!lat || !lon) { locationSection.classList.add('hidden'); return; }
+    function renderLocation(ordered) {
+        const point = ordered.find(x => x.latitude != null && x.longitude != null && Math.abs(x.latitude) <= 90 && Math.abs(x.longitude) <= 180);
+        const lat = Number(point?.latitude), lon = Number(point?.longitude);
+        if (!point) { locationSection.classList.add('hidden'); return; }
         locationSection.classList.remove('hidden');
 
         coordsInfo.innerHTML = `
@@ -507,19 +498,24 @@
             </div>
         `;
 
-        setTimeout(() => initMap(lat, lon), 100);
+        requestAnimationFrame(() => {
+            if (window.L) initMap(lat, lon);
+            else $('#leafletMap').textContent = t('地图不可用', 'Map unavailable', '地図を表示できません');
+        });
         fetchAddress(lat, lon);
     }
 
     async function fetchAddress(lat, lon) {
-        addressInfo.innerHTML = `<div class="address-loading">${t('正在查询街道地址...', 'Querying address...')}</div>`;
+        addressInfo.innerHTML = `<div class="address-loading">${t('正在查询区域…', 'Looking up area…', '地域を検索中…','正在查詢區域…')}</div>`;
 
         try {
-            const res = await fetch(`/api/geocode?lat=${lat}&lon=${lon}`);
+            addressRequest?.abort();
+            addressRequest = new AbortController();
+            const res = await fetch('/api/geocode?lat=' + lat + '&lon=' + lon, {signal:addressRequest.signal});
             const data = await res.json();
 
             if (data.error) {
-                addressInfo.innerHTML = `<div class="address-error">${t('地址查询失败', 'Address query failed')}: ${data.error}</div>`;
+                addressInfo.innerHTML = `<div class="address-error">${t('地址查询失败', 'Address query failed')}: ${escapeHtml(data.error)}</div>`;
                 return;
             }
 
@@ -527,7 +523,7 @@
             const display = cleanAddr(data.display_name || '');
 
             if (mapMarker && display) {
-                mapMarker.bindPopup(`<div style="font-size:13px;max-width:260px;line-height:1.5">${escapeHtml(display)}</div>`).openPopup();
+                mapMarker.bindPopup(`<div style="font-size:13px;max-width:260px;line-height:1.5">${escapeHtml(display)}</div>`);
             }
 
             // 去重逻辑: 收集唯一值
@@ -550,13 +546,13 @@
 
             addressInfo.innerHTML = `
                 <div class="address-card address-main">
-                    <div class="address-full-label">${t('完整地址', 'Full Address')}</div>
+                    <div class="address-full-label">${t('参考区域', 'Approximate area','推定地域','參考區域')}</div>
                     <div class="address-full-value">${escapeHtml(display)}</div>
                 </div>
                 <div class="address-detail-grid">${items.join('')}</div>
             `;
         } catch (err) {
-            addressInfo.innerHTML = `<div class="address-error">${t('地址查询失败', 'Address query failed')}: ${err.message}</div>`;
+            if (err.name !== 'AbortError') addressInfo.textContent = t('地址查询失败', 'Address query failed');
         }
     }
 
@@ -579,17 +575,14 @@
     }
 
     // ── 对比表 ──
-    function renderComparisonTable(abuse, iplocate, ip2location, ipdata) {
-        const a = abuse?.success ? abuse.data : null;
-        const d = iplocate?.success ? iplocate.data : null;
-        const p = ip2location?.success ? ip2location.data : null;
-        const i = ipdata?.success ? ipdata.data : null;
+    const sourceNames = {
+        abuseipdb: 'AbuseIPDB', iplocate: 'IPLocate', ip2location: 'IP2Location',
+        ipdata: 'ipdata', ipwhois: 'IPWHOIS.IO',
+    };
 
-        const activeSources = [];
-        if (a) activeSources.push({ key: 'abuse', label: t('数据源1', 'Source 1'), badge: 'badge-abuse', icon: '🛡️' });
-        if (d) activeSources.push({ key: 'iplocate', label: t('数据源2', 'Source 2'), badge: 'badge-dkly', icon: '📡' });
-        if (p) activeSources.push({ key: 'ip2location', label: t('数据源3', 'Source 3'), badge: 'badge-ip2l', icon: '🌍' });
-        if (i) activeSources.push({ key: 'ipdata', label: t('数据源4', 'Source 4'), badge: 'badge-ipdata', icon: '⚡' });
+    function renderComparisonTable(entries) {
+        const activeSources = entries.filter(([,s]) => s.success && s.data)
+            .map(([name,s]) => ({label:sourceNames[name] || name, data:s.data}));
 
         if (!activeSources.length) {
             compTableHead.innerHTML = '';
@@ -597,7 +590,7 @@
             return;
         }
 
-        compTableHead.innerHTML = `<tr><th>${t('字段', 'Field')}</th>${activeSources.map(s => `<th><span class="source-badge ${s.badge}">${s.icon} ${s.label}</span></th>`).join('')}</tr>`;
+        compTableHead.innerHTML = `<tr><th scope="col">${t('字段', 'Field')}</th>${activeSources.map(s => `<th scope="col">${escapeHtml(s.label)}</th>`).join('')}</tr>`;
 
         const rows = [
             { label: t('IP 地址', 'IP Address'), keys: ['ip'] },
@@ -615,15 +608,9 @@
             { label: t('大洲', 'Continent'), keys: ['continent'] },
         ];
 
-        const sourceDataMap = {};
-        if (a) sourceDataMap.abuse = a;
-        if (d) sourceDataMap.iplocate = d;
-        if (p) sourceDataMap.ip2location = p;
-        if (i) sourceDataMap.ipdata = i;
-
         compTableBody.innerHTML = rows.map(row => {
             const values = activeSources.map(s => {
-                const data = sourceDataMap[s.key];
+                const data = s.data;
                 if (!data) return null;
                 for (const k of row.keys) {
                     if (data[k] != null && data[k] !== '') {
@@ -634,44 +621,34 @@
             });
             const nonNull = values.filter(v => v !== null);
             if (!nonNull.length) return '';
-            const hasDiff = new Set(nonNull).size > 1;
+            const comparable = row.keys[0] === 'asn' ? nonNull.map(x => x.replace(/^AS/i, '')) : nonNull;
+            const hasDiff = new Set(comparable).size > 1;
             const cells = values.map(v => v === null ? `<td class="td-na">—</td>` : `<td class="${hasDiff ? 'td-diff' : ''}">${escapeHtml(v)}</td>`).join('');
-            return `<tr><td>${row.label}</td>${cells}</tr>`;
+            return `<tr><th scope="row">${row.label}</th>${cells}</tr>`;
         }).filter(Boolean).join('');
 
-        const failed = [];
-        if (!abuse?.success) failed.push(`${t('数据源1', 'Source 1')}: ${abuse?.error || t('未知', 'Unknown')}`);
-        if (!iplocate?.success) failed.push(`${t('数据源2', 'Source 2')}: ${iplocate?.error || t('未知', 'Unknown')}`);
-        if (!ip2location?.success) failed.push(`${t('数据源3', 'Source 3')}: ${ip2location?.error || t('未知', 'Unknown')}`);
-        if (!ipdata?.success) failed.push(`${t('数据源4', 'Source 4')}: ${ipdata?.error || t('未知', 'Unknown')}`);
+        const failed = entries.filter(([,s]) => !s.success)
+            .map(([name,s]) => (sourceNames[name] || name) + ': ' + (s.error || t('未知', 'Unknown')));
         if (failed.length) {
-            compTableBody.innerHTML += `<tr><td colspan="${activeSources.length + 1}" style="padding:12px 24px;font-size:0.82rem;color:var(--status-warning)">⚠️ ${t('部分数据源不可用', 'Some sources unavailable')}: ${failed.join(' | ')}</td></tr>`;
+            compTableBody.innerHTML += `<tr><td colspan="${activeSources.length + 1}" style="padding:12px 24px;font-size:0.875rem;color:var(--status-warning)">⚠️ ${t('部分数据源不可用', 'Some sources unavailable')}: ${escapeHtml(failed.join(' | '))}</td></tr>`;
         }
     }
 
     // ── 安全检测 ──
-    function renderSecurity(abuse, iplocate, ip2location, ipdata) {
-        const d = iplocate?.success ? iplocate.data : {};
-        const a = abuse?.success ? abuse.data : {};
-        const p = ip2location?.success ? ip2location.data : {};
-        const i = ipdata?.success ? ipdata.data : {};
-
-        const S1 = t('数据源1', 'Source 1');
-        const S2 = t('数据源2', 'Source 2');
-        const S3 = t('数据源3', 'Source 3');
-        const S4 = t('数据源4', 'Source 4');
-
-        const pick = (...cands) => {
-            for (const [val, src] of cands) {
-                if (val != null) return { value: val, source: src };
-            }
-            return { value: null, source: null };
+    function renderSecurity(sources) {
+        const {abuseipdb:a = {}, ip2location:p = {}, ipdata:i = {}} = sources;
+        const {abuseipdb:S1, ip2location:S3, ipdata:S4} = sourceNames;
+        const pick = field => {
+            const keys = ['iplocate', 'ip2location', 'ipdata', 'ipwhois', 'abuseipdb'];
+            const key = keys.find(k => sources[k]?.[field] === true)
+                || keys.find(k => sources[k]?.[field] === false);
+            return {value: sources[key]?.[field] ?? null, source: sourceNames[key]};
         };
-
-        const vpn = pick([d.is_vpn, S2], [p.is_vpn, S3], [i.is_vpn, S4]);
-        const proxy = pick([d.is_proxy, S2], [p.is_proxy, S3], [i.is_proxy, S4]);
-        const tor = pick([d.is_tor, S2], [p.is_tor, S3], [i.is_tor, S4], [a.is_tor, S1]);
-        const threat = pick([d.is_threat, S2], [p.is_threat, S3], [i.is_threat, S4], [a.is_threat, S1]);
+        const vpn = pick('is_vpn');
+        const proxy = pick('is_proxy');
+        const tor = pick('is_tor');
+        const threat = pick('is_threat');
+        const hosting = pick('is_hosting');
 
         const items = [
             { label: 'VPN', value: vpn.value, source: vpn.source },
@@ -682,29 +659,29 @@
         if (a.abuse_score !== undefined) items.push({ label: t('滥用评分', 'Abuse Score'), value: a.abuse_score, source: S1, isScore: true });
         if (a.total_reports !== undefined) items.push({ label: t('举报次数', 'Reports'), value: a.total_reports, source: S1, isCount: true });
         if (p.fraud_score != null) items.push({ label: t('欺诈评分', 'Fraud Score'), value: p.fraud_score, source: S3, isScore: true });
-        if (i.is_hosting != null) items.push({ label: t('数据中心', 'Datacenter'), value: i.is_hosting, source: S4 });
+        if (hosting.value != null) items.push({ label: t('数据中心', 'Datacenter'), ...hosting });
         if (i.is_bogon != null) items.push({ label: 'Bogon', value: i.is_bogon, source: S4 });
 
         securityGrid.innerHTML = items.map(item => {
-            let cls, icon, val;
+            let cls, val;
             if (item.isScore) {
                 const s = parseInt(item.value);
                 cls = s > 50 ? 'danger' : s > 0 ? 'unknown' : 'safe';
-                icon = s > 50 ? '🚨' : s > 0 ? '⚡' : '✅';
+
                 val = s + '%';
             } else if (item.isCount) {
                 const c = parseInt(item.value);
                 cls = c > 10 ? 'danger' : c > 0 ? 'unknown' : 'safe';
-                icon = c > 10 ? '📢' : c > 0 ? '📝' : '🔇';
+
                 val = c + ' ' + t('次', 'times');
             } else if (item.value == null) {
-                cls = 'unknown'; icon = '❓'; val = t('暂无数据', 'N/A');
+                cls = 'unknown'; val = t('暂无数据', 'N/A');
             } else if (item.value === true) {
-                cls = 'danger'; icon = '🚫'; val = t('是', 'Yes');
+                cls = 'danger'; val = t('是', 'Yes');
             } else {
-                cls = 'safe'; icon = '✅'; val = t('否', 'No');
+                cls = 'safe'; val = t('否', 'No');
             }
-            return `<div class="security-card"><div class="security-status ${cls}">${icon}</div><div class="security-label">${item.label}</div><div class="security-value ${cls}">${val}</div>${item.source ? `<div style="font-size:0.7rem;color:var(--text-tertiary);margin-top:4px">${t('来源', 'Source')}: ${item.source}</div>` : ''}</div>`;
+            return `<div class="security-card"><div class="security-label">${item.label}</div><div class="security-value ${cls}">${val}</div>${item.source ? `<div style="font-size:0.875rem;color:var(--text-tertiary);margin-top:4px">${t('来源', 'Source')}: ${item.source}</div>` : ''}</div>`;
         }).join('');
     }
 
@@ -720,7 +697,6 @@
     function init() {
         initLang();
         initTheme();
-        createParticles();
         loadSeo();
         detectMyIP();
         detectBrowser();

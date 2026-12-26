@@ -2,6 +2,11 @@ const { test, expect } = require('@playwright/test');
 const { startServer, PASSWORD } = require('../helpers/server');
 
 let server;
+// Opaque-origin sandbox frames in Chromium can bypass page.route.
+// Serve fixtures from the isolated test server, never the deployed public directory.
+function fixture(name, script) {
+    require('node:fs').writeFileSync(server.dir + '/public/' + name, script);
+}
 test.beforeAll(async () => { server = await startServer(); });
 test.afterAll(async () => { await server?.stop(); });
 test.beforeEach(async ({ page }) => {
@@ -67,11 +72,10 @@ test('direct document.write renders in an auto-sized iframe without replacing th
 });
 
 test('explicit iframe mode supports external document.write scripts', async ({ page }) => {
-    await page.route('**/fixture-legacy.js', (route) => route.fulfill({
-        contentType: 'application/javascript', body: 'document.write("<b id=external-legacy>External legacy</b>");',
-    }));
+    fixture('fixture-legacy.js', 'document.write("<b id=external-legacy>External legacy</b>");');
     await saveAds({ search: { enabled: true, mode: 'iframe', code: '<script src="/fixture-legacy.js"></script>' } });
     await page.goto(server.url);
+    await expect(page.locator('#adSearch .ad-frame')).toHaveAttribute('sandbox', /^allow-scripts/);
     await expect(page.frameLocator('#adSearch .ad-frame').locator('#external-legacy')).toHaveText('External legacy');
     await expect(page.locator('#ipInput')).toBeVisible();
 });
@@ -180,10 +184,7 @@ test('administrator rejects empty enabled slots and script tags in JavaScript mo
 
 test('identical singleton advertising code renders independently in all six visible slots', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 900 });
-    await page.route('**/fixture-singleton.js', (route) => route.fulfill({
-        contentType: 'application/javascript',
-        body: 'if (!window.widgetStarted) { window.widgetStarted = true; setTimeout(function () { document.getElementById(widgetOptions.target).textContent = "Repeated banner"; }, 100); }',
-    }));
+    fixture('fixture-singleton.js', 'if (!window.widgetStarted) { window.widgetStarted = true; setTimeout(function () { document.getElementById(widgetOptions.target).textContent = "Repeated banner"; }, 100); }');
     const code = '<div id="shared-widget"></div><script>var widgetOptions = {target: "shared-widget"};</script><script src="/fixture-singleton.js"></script>';
     await saveAds(Object.fromEntries(['top', 'search', 'result', 'footer', 'left', 'right'].map((key) => [key, {
         enabled: true, type: 'html', mode: 'auto', code,
@@ -203,10 +204,7 @@ test('identical singleton advertising code renders independently in all six visi
 });
 
 test('duplicate legacy async loaders keep parser document.write and global options isolated', async ({ page }) => {
-    await page.route('**/fixture-async-write.js', (route) => route.fulfill({
-        contentType: 'application/javascript',
-        body: 'document.write("<b id=legacy-copy>" + atOptions.label + "</b>");',
-    }));
+    fixture('fixture-async-write.js', 'document.write("<b id=legacy-copy>" + atOptions.label + "</b>");');
     const code = '<script>var atOptions = {label: "Independent legacy"};</script><script async src="/fixture-async-write.js"></script>';
     await saveAds({ top: { enabled: true, code }, search: { enabled: true, code } });
     await page.goto(server.url);
@@ -231,13 +229,7 @@ test('identical pure JavaScript can reuse top-level constants in separate slot g
 });
 
 test('repeated native async widget snippets keep a script-before-container layout working', async ({ page }) => {
-    await page.route('**/fixture-native-widget.js', async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        await route.fulfill({
-            contentType: 'application/javascript',
-            body: 'var target = document.getElementById("native-container"); if (!target) throw new Error("native target missing"); target.textContent = "Native banner";',
-        });
-    });
+    fixture('fixture-native-widget.js', 'var target = document.getElementById("native-container"); if (!target) throw new Error("native target missing"); target.textContent = "Native banner";');
     const code = '<script async data-cfasync="false" src="/fixture-native-widget.js"></script><div id="native-container"></div>';
     await saveAds({ top: { enabled: true, code }, search: { enabled: true, code } });
     await page.goto(server.url);
